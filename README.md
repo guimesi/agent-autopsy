@@ -1,60 +1,138 @@
-# Agent Autopsy
+# <img src="dist/mark.svg" width="32" alt=""> Agent Autopsy
 
-Trace an incorrect business metric to a faulty SQL join or a missed review. Compare interventions in a five-agent simulator and compute exact Shapley values.
+**Why did a five-agent workflow report 32% revenue growth when sales grew by only 8%?**
 
-[Interactive demo](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en) · [Português](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=pt)
+A single order appears twice in a SQL join. Fix the query or have a reviewer recompute the totals. Both interventions produce the right report. Only one fixes the query.
 
-## Quick start
+[**Investigate the case →**](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en&case=1#investigate) · [Compare all 32 runs](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en&case=1#experiments) · [Demo em português](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=pt&case=1#investigate)
 
-Run `node test.cjs` and `python validate.py`. Generate the portable build with `python package.py`, then extract `dist/Agent-Autopsy.zip` and open `Agent-Autopsy.html`. You can also serve `dist` over HTTP after packaging.
+The simulator runs SQLite in your browser. Five deterministic agents work with synthetic data. You can replay each decision without an API key, a backend or a language model.
 
-The 32 intervention sets and all 120 permutations per case are checked against an independent Python implementation. The agents follow deterministic policies on synthetic data.
+## Try two ways to repair the report
 
-## Documentation
+1. Open **Quarterly revenue** and select **Data**. Find order `205` in `orders`, then look for it in `events`. Two payment captures match the same R$24,000 order.
+2. Select **SQL developer** and click **Run again**. Open **SQL** to see how `EXISTS` counts the order once, even when several events match.
+3. Click **Reset**, select **Reviewer** and click **Run again**. Open **SQL** to compare the original query with the reviewer's independent calculation.
 
-## Uso rápido
+Q1 revenue stays at R$100,000 in all three runs.
 
-Execute `python package.py` e extraia o ZIP e abra **Agent-Autopsy.html** em um navegador atual. O arquivo funciona sozinho, com todos os recursos incorporados. Não pede login, servidor local ou chave de API. Para ver os arquivos editáveis, abra a pasta dist. Os dados são sintéticos e cada agente executa uma política determinística.
+| Intervention | Q2 from SQL | Q2 after review | Reported growth |
+| --- | ---: | ---: | ---: |
+| Original workflow | R$132,000 | R$132,000 | 32% |
+| SQL developer only | **R$108,000** | R$108,000 | **8%** |
+| Reviewer only | R$132,000 | **R$108,000** | **8%** |
 
-1. Abra o caso de receita e confira a consulta SQL e as duas tabelas em Dados.
-2. Com o Agente SQL selecionado, clique em Reexecutar. Observe que o crescimento passa de 32% para 8%.
-3. Reinicie, selecione o Revisor e reexecute. O SQL ainda produz R$ 132 mil no segundo trimestre, mas a conferência independente corrige o valor antes da publicação.
-4. No caso de margem, teste apenas o Planejador. Em seguida, aplique a correção do Redator.
-5. A aba Experimentos mostra todas as combinações e permite reproduzi-las.
+**Why not use `SUM(DISTINCT amount)`?** Orders `104` and `105` are separate purchases of R$22,000 each. Deduplicating by amount would drop a valid sale in Q1. The unit to count is the order.
 
-## Reproduction
+<details>
+<summary><strong>Compare the two SQL queries</strong></summary>
 
-Open Agent-Autopsy.html directly for an offline version. No remote calls are needed. The dist directory contains editable source. Use Node 20+ and Python 3.10+ for verification. No npm or pip installation is needed.
+The original query adds the order amount once for every matching capture.
 
-```sh
-node test.cjs
-python validate.py
-node test.cjs --json
+```sql
+SELECT o.quarter, SUM(o.amount) AS revenue
+FROM orders AS o
+JOIN events AS e ON e.order_id = o.id
+WHERE o.status = 'paid'
+  AND o.quarter IN (1, 2)
+  AND e.kind = 'capture'
+GROUP BY o.quarter ORDER BY o.quarter;
 ```
 
-The final command writes a self-contained JSON trace to stdout, including synthetic seed SQL, stage messages, the query and independent review when applicable, the reported number, target, absolute error and policy credits. To rebuild the downloadable package use python package.py. For local development use python -m http.server 4184 --bind 127.0.0.1 --directory dist.
+The revised query uses the payment events only to check whether a capture exists. Each paid order contributes at most once.
 
-## Design
+```sql
+SELECT o.quarter, SUM(o.amount) AS revenue
+FROM orders AS o
+WHERE o.status = 'paid'
+  AND o.quarter IN (1, 2)
+  AND EXISTS (
+    SELECT 1 FROM events AS e
+    WHERE e.order_id = o.id
+      AND e.kind = 'capture'
+  )
+GROUP BY o.quarter ORDER BY o.quarter;
+```
 
-- dist/engine.js implements planning, data selection, SQLite aggregation, review and report generation as separate deterministic policy functions. The evaluator independently computes targets from the source arrays. It never passes a target or loss to an agent.
-- dist/app.js controls the graph, policy intervention state, execution history, SQL inspection, data tables and comparisons. dist/copy.js and dist/study.js contain bilingual presentation text. dist/art.js defines five vector sprites and the interface icons.
-- The in-memory SQLite database uses sql.js 1.13.0 (asm.js, SQLite 3.49.1) from the npm distribution. License included in dist/sql-LICENSE.txt. DM Sans is distributed under the SIL Open Font License in dist/dmsans-OFL.txt.
-- No language model, user data, tokens, telemetry or external service is required. Changing cases or reloading clears run history. The data are deliberately small and fixed to isolate controlled failures.
+</details>
 
-## Interventions
+<details>
+<summary><strong>Passo a passo em português</strong></summary>
 
-Each run uses a five-bit mask. From least to most significant bit, the weights are 1 for Planner, 2 for Data analyst, 4 for SQL developer, 8 for Reviewer and 16 for Report writer. A set bit chooses that agent's alternative policy. All other policies remain as specified. Every run starts from source rows without mutating the database. A minimal repair is a successful mask for which every proper subset fails.
+Abra a [demo em português](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=pt&case=1#investigate). No caso **Receita trimestral**, compare as tabelas em **Dados**. O pedido `205` tem dois eventos de pagamento e entra duas vezes na soma.
 
-| Case | Original | Target | Minimal repair masks | Successful runs |
-|---|---:|---:|---|---:|
-| Quarterly revenue | 32% | 8% | 4 or 8 | 24/32 |
-| Conversion | 40% | 25% | 2 or 8 | 24/32 |
-| Gross margin | 42.85714286% | 20% | 17 or 24 | 12/32 |
+1. Selecione **Agente SQL** e clique em **Reexecutar**. Veja na aba **SQL** como a consulta corrigida soma cada pedido uma vez.
+2. Clique em **Reiniciar**, selecione **Revisor** e clique em **Reexecutar**. A consulta original ainda retorna R$ 132 mil, mas o revisor recalcula o total de R$ 108 mil a partir dos pedidos pagos.
+3. Abra **Experimentos** para comparar as 32 combinações de intervenções. No caso **Margem bruta**, tente corrigir apenas o período e observe qual erro permanece.
 
-For case 1 the duplicate capture for order 205 multiplies the order amount in a join. Checking existence or reconstructing the amount independently from paid orders eliminates the duplicate. Two different orders in Q1 both have a value of 22,000. Summing distinct amounts would be an incorrect shortcut. Case 2 has 20 human sessions, five converting, plus five converting bots. The repeated purchase in session 325 must not count as a second session. Case 3 requires both a full-quarter aggregation and a margin denominator of revenue. Reviewing the data before the final step cannot catch a formula error introduced later.
+</details>
 
-## Attribution and validation
+## Three cases, 96 runs
 
-For policy set S, E(S) is the absolute difference between the report and the target in percentage points. A policy's marginal effect is E(S) minus E(S plus the policy). Shapley credit averages this over all orderings. The browser weights each subset S excluding that agent by 1 / (5 × C(4, |S|)). The Python check enumerates all 120 permutations for each case with exact fractions. It replays the SQL in native SQLite, checks independently specified aggregates and recomputes every report.
+Each agent has an original policy and an alternative. The engine tests all 32 combinations per case against the same source rows. A repair is **minimal** if it produces the correct result and no smaller subset of those interventions does.
 
-The values measure effects under this particular roster of available interventions. Equal credit can go to the source of a mistake and to a later reviewer. These experiments do not estimate failure rates of deployed language models. The reported percentages apply only to the supplied cases.
+| Case | Original → target | Minimal repairs | Correct runs |
+| --- | --- | --- | ---: |
+| [Revenue growth](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en&case=1#investigate) | 32% → 8% | SQL developer **or** reviewer | 24/32 |
+| [Conversion rate](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en&case=2#investigate) | 40% → 25% | Data analyst **or** reviewer | 24/32 |
+| [Gross margin](https://guimesi.github.io/lab/agent-autopsy/index.html?lang=en&case=3#investigate) | 42.86% → 20% | Planner + writer **or** reviewer + writer | 12/32 |
+
+In the **conversion** case, five bot sessions all convert. Removing them changes the count from 10 of 25 sessions to 5 of 20. Two purchases in session `325` still count as one conversion.
+
+In the **gross margin** case, the planner selects June alone and the writer divides profit by cost. Fixing the period alone gives 25%. Fixing the denominator alone gives 30%. The correct quarterly margin requires both the full quarter and revenue as the denominator.
+
+## How the simulator assigns credit
+
+The [engine](dist/engine.js) passes the reporting window from the planner to the data analyst, who selects the rows. The SQL developer aggregates them, the reviewer checks the totals and the writer computes the final percentage. A separate evaluator calculates the target from the source arrays. The agents never see that target.
+
+For each intervention, the **Shapley value** is the average reduction in absolute error, in percentage points, when that intervention is added across all 120 possible orderings of the five agents.
+
+In the revenue case, whichever repair comes first removes the full 24-point error. The second adds zero. Each comes first half the time, so **the SQL developer and reviewer receive 12 points each**. The credit measures how much a repair helps. It cannot tell you who introduced the error.
+
+These counts describe a fixed set of policies on three synthetic cases. They do not estimate how often a production system or an LLM will fail.
+
+## Reproduce the results
+
+Use Node.js 20+ and Python 3.10+. The repository includes sql.js, and the Python scripts use only the standard library.
+
+```sh
+git clone https://github.com/guimesi/agent-autopsy.git
+cd agent-autopsy
+node test.cjs
+python validate.py
+```
+
+- [Node tests](test.cjs) run all 96 combinations, replay each trace and check the reports, minimal repairs and total error reduction.
+- [Python validation](validate.py) calls Node to obtain the traces, replays the queries in native SQLite and recomputes attribution with exact fractions over 120 permutations per case. The JavaScript engine uses weighted subsets instead.
+
+<details>
+<summary><strong>Export traces and decode intervention masks</strong></summary>
+
+```sh
+node test.cjs --json > traces.json
+```
+
+Each case includes the SQL seed, all 32 results, minimal repair masks and Shapley values. Each result records the five steps, executed queries, report, target and absolute error.
+
+Add the weights of the agents whose alternative policies are active.
+
+| Planner | Data analyst | SQL developer | Reviewer | Report writer |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2 | 4 | 8 | 16 |
+
+Mask `0` runs the original workflow. The minimal repair masks are `4` or `8` for revenue, `2` or `8` for conversion and `17` or `24` for margin. For example, `24 = 8 + 16` activates the reviewer and writer.
+
+</details>
+
+### Run locally or offline
+
+```sh
+python package.py
+python -m http.server 4184 --bind 127.0.0.1 --directory dist
+```
+
+Open the [local demo in English](http://127.0.0.1:4184/index.html?lang=en). To run offline, extract `dist/Agent-Autopsy.zip` and open `Agent-Autopsy.html` without the server. The [packaging script](package.py) embeds the scripts, styles and fonts in that file.
+
+The [interface](dist/app.js) stores run history in memory. Switching cases, resetting or reloading clears it. The [labels](dist/copy.js) and [project notes](dist/study.js) are available in English and Portuguese.
+
+Built by [Guilherme Oliveira](https://github.com/guimesi) · [Portfolio](https://guimesi.github.io/en.html) · [sql.js license](dist/sql-LICENSE.txt) · [DM Sans license](dist/dmsans-OFL.txt)
